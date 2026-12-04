@@ -63,20 +63,25 @@ function s2s(): string {
   return `${message},v1=${createHmac('sha256', S2S_SECRET).update(message).digest('hex')}`;
 }
 
-function post(port: number, headers: Record<string, string>, body: string, declaredLength?: number, chunked = false) {
+function requestMcp(
+  port: number,
+  headers: Record<string, string>,
+  body: string,
+  { method = 'POST', chunked = false }: { method?: string; chunked?: boolean } = {},
+) {
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const req = httpRequest(
       {
         hostname: '127.0.0.1',
         port,
-        method: 'POST',
+        method,
         path: '/mcp',
         headers: {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
           ...(chunked
             ? { 'transfer-encoding': 'chunked' }
-            : { 'content-length': String(declaredLength ?? Buffer.byteLength(body)) }),
+            : { 'content-length': String(Buffer.byteLength(body)) }),
           ...headers,
         },
       },
@@ -119,7 +124,7 @@ describe('HTTP request limits', () => {
 
   it('returns 413 with a JSON-RPC error for an oversized body with valid S2S', async () => {
     const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
+    const res = await requestMcp(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
     expect(res.status).toBe(413);
     expect(JSON.parse(res.body)).toEqual({
       jsonrpc: '2.0',
@@ -128,33 +133,39 @@ describe('HTTP request limits', () => {
     });
   });
 
+  it('returns 405 for an authenticated PUT with Content-Length above the POST cap', async () => {
+    const port = await listen();
+    const res = await requestMcp(port, { 'x-gateway-s2s': s2s() }, OVERSIZED, { method: 'PUT' });
+    expect(res.status).toBe(405);
+  });
+
   it('still returns 401 for oversized bodies with missing or invalid S2S', async () => {
     const port = await listen();
-    const missing = await post(port, {}, OVERSIZED);
-    const invalid = await post(port, { 'x-gateway-s2s': 't=1,v1=deadbeef' }, OVERSIZED);
+    const missing = await requestMcp(port, {}, OVERSIZED);
+    const invalid = await requestMcp(port, { 'x-gateway-s2s': 't=1,v1=deadbeef' }, OVERSIZED);
     expect(missing.status).toBe(401);
     expect(invalid.status).toBe(401);
   });
 
   it('returns 413 for an oversized chunked body with valid S2S', async () => {
     const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, OVERSIZED, undefined, true);
+    const res = await requestMcp(port, { 'x-gateway-s2s': s2s() }, OVERSIZED, { chunked: true });
     expect(res.status).toBe(413);
   });
 
   it('returns 401 (not 413) in gateway mode when the credential header is missing', async () => {
     process.env.AUTH_MODE = 'gateway';
     const port = await listen();
-    const res = await post(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
+    const res = await requestMcp(port, { 'x-gateway-s2s': s2s() }, OVERSIZED);
     expect(res.status).toBe(401);
     expect(res.body).toContain('X-Telivy-Api-Key');
-    const withKey = await post(port, { 'x-gateway-s2s': s2s(), 'x-telivy-api-key': 'k' }, OVERSIZED);
+    const withKey = await requestMcp(port, { 'x-gateway-s2s': s2s(), 'x-telivy-api-key': 'k' }, OVERSIZED);
     expect(withKey.status).toBe(413);
   });
 
   it('serves a normal initialize and tools/list', async () => {
     const port = await listen();
-    const init = await post(
+    const init = await requestMcp(
       port,
       { 'x-gateway-s2s': s2s() },
       JSON.stringify({
@@ -165,7 +176,7 @@ describe('HTTP request limits', () => {
       }),
     );
     expect(init.status).toBe(200);
-    const list = await post(
+    const list = await requestMcp(
       port,
       { 'x-gateway-s2s': s2s() },
       JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
@@ -178,7 +189,7 @@ describe('HTTP request limits', () => {
     const dispatch = vi.spyOn(tools, 'dispatchToolCall');
     const port = await listen();
     const args = { filter: { ids: new Array(MAX_TOOL_INPUT_ELEMENTS).fill(1) } };
-    const res = await post(
+    const res = await requestMcp(
       port,
       { 'x-gateway-s2s': s2s() },
       JSON.stringify({
