@@ -40,6 +40,13 @@ curl -sS http://127.0.0.1:8080/mcp \
 
 In `AUTH_MODE=gateway`, `/mcp` also requires `X-Telivy-Api-Key`. That header is the only credential source for the request. `AUTH_MODE=env` still requires a valid `X-Gateway-S2S` header, then uses `TELIVY_API_KEY` from the environment.
 
+### Request limits
+
+- HTTP POST request bodies on `/mcp` are capped at 256 KiB (262144 bytes). After authentication, a POST with a `Content-Length` above the cap returns 413 with a JSON-RPC error. The MCP SDK transport caps POST bodies sent without `Content-Length` and returns 405 for unsupported methods. Requests that fail the `X-Gateway-S2S` check or lack `X-Telivy-Api-Key` in gateway mode get 401 first.
+- `tools/call` arguments are capped at 10,000 elements (every array item and object key at any depth). Larger inputs return an `isError` tool result and are never dispatched.
+
+These limits address CVE-2026-111768 / GHSA-46jr-4wx8-v453 (memory exhaustion during validation) and GHSA-f897-62hf-6gxq (no request body / batch cap).
+
 ## Tools
 
 ### External scans
